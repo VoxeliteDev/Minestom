@@ -11,6 +11,7 @@ import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.minestom.server.MinecraftServer;
+import net.minestom.server.color.Color;
 import net.minestom.server.color.TeamColor;
 import net.minestom.server.command.builder.arguments.Argument;
 import net.minestom.server.command.builder.arguments.ArgumentEnum;
@@ -38,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 public class ArgumentTypeTest {
 
@@ -77,6 +79,26 @@ public class ArgumentTypeTest {
         var arg = ArgumentType.TeamColor("color");
         assertInvalidArg(arg, "invalid_color");
         assertArg(arg, TeamColor.DARK_PURPLE, "dark_purple");
+    }
+
+    @Test
+    public void testArgumentHexColor() {
+        var arg = ArgumentType.HexColor("color");
+        assertArg(arg, new Color(0xff5050), "ff5050");
+        assertArg(arg, new Color(0xff5050), "FF5050");
+        assertArg(arg, new Color(0x123abc), "123abc");
+        assertArg(arg, new Color(0xff0000), "f00");
+        assertArg(arg, new Color(0xff0000), "F00");
+        assertArg(arg, new Color(0x112233), "123");
+        assertInvalidArg(arg, "#ff5050");
+        assertInvalidArg(arg, "#f00");
+        assertInvalidArg(arg, "red");
+        assertInvalidArg(arg, "dark_blue");
+        assertInvalidArg(arg, "12345");
+        assertInvalidArg(arg, "1234567");
+        assertInvalidArg(arg, "gggggg");
+        assertInvalidArg(arg, "ggg");
+        assertInvalidArg(arg, "invalid_color");
     }
 
     @Test
@@ -138,6 +160,30 @@ public class ArgumentTypeTest {
         assertInvalidArg(arg, "@e[type=pig,garbage]");
         assertInvalidArg(arg, "@e[type=pig,]");
         assertInvalidArg(arg, "@e[garbage]");
+    }
+
+    @Test
+    public void testArgumentEntityInputLength() {
+        var arg = ArgumentType.Entity("entity");
+        assertArgInput(arg, "@a", "@a foo");
+        assertArgInput(arg, "Notch", "Notch foo");
+        assertArgInput(arg, "@e[type = pig]", "@e[type = pig] foo");
+        assertArgInput(arg, "@e[nbt={Tags:[\"a] b\"]}]", "@e[nbt={Tags:[\"a] b\"]}] foo");
+        assertArgInput(arg, "@e[a ]", "@e[a ] ] ]");
+        assertArgInput(arg.map(x -> x), "@e[type = pig]", "@e[type = pig] foo");
+    }
+
+    @Test
+    public void testArgumentEntityLongInvalidSelector() {
+        var graph = Graph.merge(Graph.builder(ArgumentType.Literal("kill"))
+                .append(ArgumentType.Entity("entity"))
+                .build());
+        final String spaced = "kill @e[a" + " ]".repeat(64_000);
+        final String longOptions = "kill @e[" + "type=!pig,".repeat(6_400) + "a" + " ]".repeat(32_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            CommandParser.parser().parse(new ServerSender(), graph, spaced);
+            CommandParser.parser().parse(new ServerSender(), graph, longOptions);
+        });
     }
 
     @Test
@@ -360,6 +406,9 @@ public class ArgumentTypeTest {
         assertInvalidArg(arg, "^-3 14 ^+255");
         assertInvalidArg(arg, "1 2");
         assertInvalidArg(arg, "1 2 3 4");
+
+        assertArgInput(arg, "1 2 3", "1 2 3 4");
+        assertArgInput(arg, "1 2", "1 2");
     }
 
     @Test
@@ -501,5 +550,9 @@ public class ArgumentTypeTest {
 
     private static <T> void assertInvalidArg(Argument<T> arg, String input) {
         assertThrows(ArgumentSyntaxException.class, () -> arg.parse(new ServerSender(), input));
+    }
+
+    private static void assertArgInput(Argument<?> arg, String expected, String input) {
+        assertEquals(expected, input.substring(0, arg.inputLength(input)));
     }
 }

@@ -4,7 +4,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.nbt.BinaryTag;
-import net.kyori.adventure.nbt.CompoundBinaryTag;
 import net.minestom.server.MinecraftServer;
 import net.minestom.server.codec.Codec;
 import net.minestom.server.codec.Result;
@@ -30,9 +29,11 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApiStatus.Internal
@@ -52,7 +53,7 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
     private final Map<T, RegistryKey<T>> valueToKey;
     private final List<DataPack> packById;
 
-    private final Map<TagKey<T>, RegistryTagImpl.Backed<T>> tags;
+    private final Map<TagKey<T>, RegistryTag<T>> tags;
 
     private final Key key;
     private final Codec<T> codec;
@@ -75,7 +76,7 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
     DynamicRegistryImpl(Key key, @Nullable Codec<T> codec, List<T> idToValue,
                         Map<RegistryKey<T>, Integer> keyToId, List<RegistryKey<T>> idToKey,
                         Map<Key, T> keyToValue, Map<T, RegistryKey<T>> valueToKey,
-                        List<DataPack> packById, Map<TagKey<T>, RegistryTagImpl.Backed<T>> tags) {
+                        List<DataPack> packById, Map<TagKey<T>, RegistryTag<T>> tags) {
         this.key = key;
         this.codec = codec;
         this.idToValue = idToValue;
@@ -181,9 +182,18 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
             packById.remove(id);
 
             // Remove all references from tags
-            for (final var tag : tags.values()) {
-                tag.remove(registryKey);
+            boolean tagsChanged = false;
+            for (Map.Entry<TagKey<T>, RegistryTag<T>> tag : tags.entrySet()) {
+                final RegistryTag<T> members = tag.getValue();
+                if (!members.contains(registryKey)) continue;
+                final Set<RegistryKey<T>> remaining = new HashSet<>();
+                members.forEach(remaining::add);
+                remaining.remove(registryKey);
+                tag.setValue(new RegistryTagImpl<>(tag.getKey(), remaining));
+                tagsChanged = true;
             }
+            final var process = MinecraftServer.process();
+            if (tagsChanged && process != null) process.connection().invalidateTags();
 
             vanillaRegistryDataPacket.invalidate();
             return true;
@@ -221,7 +231,7 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
 
     @Override
     public RegistryTag<T> getOrCreateTag(TagKey<T> key) {
-        return this.tags.computeIfAbsent(key, RegistryTagImpl.Backed::new);
+        return this.tags.computeIfAbsent(key, tag -> new RegistryTagImpl<>(tag, Set.of()));
     }
 
     @Override
@@ -256,7 +266,7 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
     @Override
     public TagsPacket.Registry tagRegistry() {
         final List<TagsPacket.Tag> tagList = new ArrayList<>(tags.size());
-        for (final RegistryTagImpl.Backed<T> tag : tags.values()) {
+        for (RegistryTag<T> tag : tags.values()) {
             final int[] entries = new int[tag.size()];
             int i = 0;
             for (var registryKey : tag)
@@ -283,7 +293,7 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
         }
         List<RegistryDataPacket.Entry> entries = new ArrayList<>(idToValue.size());
         for (int i = 0; i < idToValue.size(); i++) {
-            CompoundBinaryTag data = null;
+            BinaryTag data = null;
             // sorta todo, sorta just a note:
             // Right now we very much only support the minecraft:core (vanilla) 'pack'. Any entry which was not loaded
             // from static data will be treated as non vanilla and always sent completely. However, we really should
@@ -297,7 +307,7 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
             if (!excludeVanilla || pack != DataPack.MINECRAFT_CORE) {
                 final Result<BinaryTag> entryResult = codec.encode(transcoder, entry);
                 if (entryResult instanceof Result.Ok(BinaryTag tag)) {
-                    data = (CompoundBinaryTag) tag;
+                    data = tag;
                 } else {
                     throw new IllegalStateException("Failed to encode registry entry " + i + " (" + getKey(i) + ") for registry " + key);
                 }
@@ -345,20 +355,41 @@ final class DynamicRegistryImpl<T> implements DynamicRegistry<T> {
             if (!(json instanceof JsonObject root))
                 throw new IllegalStateException("Failed to load registry " + key() + ": expected a JSON object, got " + json);
 
-            final Transcoder<JsonElement> transcoder = registries != null ? new RegistryTranscoder<>(Transcoder.JSON, registries) : Transcoder.JSON;
-            List<Map.Entry<String, JsonElement>> entries = new ArrayList<>(root.entrySet());
-            if (idComparator != null) entries.sort(Map.Entry.comparingByKey(idComparator));
-            for (Map.Entry<String, JsonElement> entry : entries) {
-                final String namespace = entry.getKey();
-                final Result<T> valueResult = codec.decode(transcoder, entry.getValue());
-                if (valueResult instanceof Result.Ok(T value)) {
-                    register(namespace, value, DataPack.MINECRAFT_CORE);
-                } else {
-                    throw new IllegalStateException("Failed to decode registry entry " + namespace + " for registry " + key() + ": " + valueResult);
-                }
-            }
+            loadJsonEntries(registries, idComparator, codec, root);
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Registers every entry of a JSON object as a vanilla pack entry.
+     * <p>
+     * An entry may reference another entry of this registry listed after it, so entries that fail to decode are
+     * retried once the rest of the pass has registered. A pass that registers nothing means the remaining entries
+     * are broken or reference each other in a cycle, and loading fails with the first decode error of that pass.
+     *
+     * @throws IllegalStateException when an entry cannot be decoded
+     */
+    void loadJsonEntries(@Nullable Registries registries, @Nullable Comparator<String> idComparator, Codec<T> codec, JsonObject root) {
+        final Transcoder<JsonElement> transcoder = registries != null ? new RegistryTranscoder<>(Transcoder.JSON, registries) : Transcoder.JSON;
+        List<Map.Entry<String, JsonElement>> pending = new ArrayList<>(root.entrySet());
+        if (idComparator != null) pending.sort(Map.Entry.comparingByKey(idComparator));
+        while (!pending.isEmpty()) {
+            final List<Map.Entry<String, JsonElement>> failed = new ArrayList<>();
+            Result<T> firstFailure = null;
+            for (Map.Entry<String, JsonElement> entry : pending) {
+                final Result<T> valueResult = codec.decode(transcoder, entry.getValue());
+                if (valueResult instanceof Result.Ok(T value)) {
+                    register(entry.getKey(), value, DataPack.MINECRAFT_CORE);
+                } else {
+                    if (firstFailure == null) firstFailure = valueResult;
+                    failed.add(entry);
+                }
+            }
+            if (failed.size() == pending.size()) {
+                throw new IllegalStateException("Failed to decode registry entry " + failed.getFirst().getKey() + " for registry " + key() + ": " + firstFailure);
+            }
+            pending = failed;
         }
     }
 }
