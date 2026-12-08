@@ -774,24 +774,9 @@ public class Player extends LivingEntity implements CommandSender, HoverEventSou
             // Player instance changed, clear current viewable collections
             if (updateChunks) {
                 final int oldViewDistance = effectiveViewDistance();
-                final int newViewDistance = effectiveViewDistance(instance);
-                final int newChunkX = spawnPosition.chunkX();
-                final int newChunkZ = spawnPosition.chunkZ();
                 ChunkRange.chunksInRange(
-                        (int) this.chunksLoadedByClient.x(), (int) this.chunksLoadedByClient.z(), oldViewDistance,
-                        (x, z) -> {
-                            boolean inNewView = Math.abs(x - newChunkX) <= newViewDistance
-                                    && Math.abs(z - newChunkZ) <= newViewDistance;
-                            if (!inNewView) {
-                                // Only send UnloadChunkPacket for chunks no longer in the new view.
-                                // This alleviates a 26.2 client bug where, if it processes an UnloadChunkPacket
-                                // and a ChunkDataPacket for the same chunk in the same frame, the chunk disappears.
-                                // https://bugs.mojang.com/browse/MC/issues/MC-310041
-                                // TODO(26.3): Revert this change; the client bug is fixed in 26.3-snapshot5
-                                sendPacket(new UnloadChunkPacket(x, z));
-                            }
-                            EventDispatcher.call(new PlayerChunkUnloadEvent(this, x, z));
-                        }
+                        (int) this.chunksLoadedByClient.x(), (int) this.chunksLoadedByClient.z(),
+                        oldViewDistance, chunkRemover
                 );
             }
         }
@@ -1933,6 +1918,7 @@ public class Player extends LivingEntity implements CommandSender, HoverEventSou
 
             newInventory.addViewer(this);
             this.openInventory = newInventory;
+            clickPreprocessor.clearCache();
         });
         return !inventoryOpenEvent.isCancelled();
     }
@@ -1950,10 +1936,11 @@ public class Player extends LivingEntity implements CommandSender, HoverEventSou
 
     @ApiStatus.Internal
     public void closeInventory(boolean fromClient, byte windowId) {
-        AbstractInventory openInventory = windowId == 0 ? getInventory() : getOpenInventory();
+        AbstractInventory openInventory = getOpenInventory();
+        if (openInventory == null) openInventory = getInventory();
 
-        // Nothing happens if it has the wrong ID or if there's no inventory
-        if (openInventory == null || windowId != openInventory.getWindowId()) return;
+        // Nothing happens if it has the wrong ID
+        if (windowId != openInventory.getWindowId()) return;
 
         InventoryCloseEvent inventoryCloseEvent = new InventoryCloseEvent(openInventory, this, fromClient);
         EventDispatcher.call(inventoryCloseEvent);
