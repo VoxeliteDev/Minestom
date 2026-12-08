@@ -35,7 +35,6 @@ import net.minestom.server.network.ConnectionState;
 import net.minestom.server.network.packet.server.ServerPacket;
 import net.minestom.server.network.packet.server.play.CollectItemPacket;
 import net.minestom.server.network.packet.server.play.DamageEventPacket;
-import net.minestom.server.network.packet.server.play.EntityAnimationPacket;
 import net.minestom.server.network.packet.server.play.EntityAttributesPacket;
 import net.minestom.server.network.packet.server.play.SwingAnimationPacket;
 import net.minestom.server.network.player.PlayerConnection;
@@ -596,18 +595,18 @@ public class LivingEntity extends Entity implements EquipmentHandler {
      * @param animation the animation to play, {@link SwingAnimation#DEFAULT} for the bare hand swing
      */
     public void swingHand(PlayerHand hand, SwingAnimation animation) {
-        sendPacketToViewersAndSelf(new SwingAnimationPacket(getEntityId(), hand, animation));
+        swingHand(hand, animation, false);
     }
 
-    private void swingHand(boolean fromClient, EntityAnimationPacket.Animation animation) {
+    public void swingHand(PlayerHand hand, SwingAnimation animation, boolean fromClient) {
 
         // Voxelite--
         //  generified the hand animation event for all living-based entity objects.
         //  event can also be canceled in order to prevent animation packets from being processed.
-        final EntityHandAnimationEvent entityHandAnimationEvent = new EntityHandAnimationEvent(this, animation);
+        final EntityHandAnimationEvent entityHandAnimationEvent = new EntityHandAnimationEvent(this, hand, animation.type());
         EventDispatcher.callCancellable(entityHandAnimationEvent, () -> {
 
-            final EntityAnimationPacket packet = new EntityAnimationPacket(getEntityId(), animation);
+            final SwingAnimationPacket packet = new SwingAnimationPacket(getEntityId(), hand, animation);
 
             if (fromClient) {
                 sendPacketToViewers(packet);
@@ -617,6 +616,7 @@ public class LivingEntity extends Entity implements EquipmentHandler {
         });
     }
 
+    @ApiStatus.Internal
     private SwingAnimation attackAnimation(PlayerHand hand) {
         return getItemInHand(hand).get(DataComponents.ATTACK_ANIMATION, SwingAnimation.DEFAULT);
     }
