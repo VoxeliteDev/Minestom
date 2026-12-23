@@ -1,9 +1,10 @@
 package net.minestom.server.event.entity;
 
 import net.minestom.server.entity.LivingEntity;
+import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.event.trait.CancellableEvent;
 import net.minestom.server.event.trait.EntityEvent;
-import net.minestom.server.network.packet.server.play.EntityAnimationPacket;
+import net.minestom.server.item.component.SwingAnimation;
 
 //  Voxelite--
 
@@ -17,16 +18,18 @@ public class EntityHandAnimationEvent implements EntityEvent, CancellableEvent {
 
     private final LivingEntity livingEntity;
     private final boolean hand;                     // true = mainHand,     false = offHand
+    private final SwingAnimation.Type swingType;
 
     private boolean cancelled;
 
-    public EntityHandAnimationEvent(final LivingEntity livingEntity, final boolean hand) {
+    public EntityHandAnimationEvent(final LivingEntity livingEntity, final boolean hand, final SwingAnimation.Type swingType) {
         this.livingEntity = livingEntity;
         this.hand = hand;
+        this.swingType = swingType;
     }
 
-    public EntityHandAnimationEvent(final LivingEntity livingEntity, final EntityAnimationPacket.Animation animationType) {
-        this(livingEntity, animationType != EntityAnimationPacket.Animation.SWING_OFF_HAND);
+    public EntityHandAnimationEvent(final LivingEntity livingEntity, final PlayerHand playerHand, final SwingAnimation.Type swingType) {
+        this(livingEntity, playerHand == PlayerHand.MAIN, swingType);
     }
 
     public boolean isMainHand() {
@@ -37,8 +40,12 @@ public class EntityHandAnimationEvent implements EntityEvent, CancellableEvent {
         return !this.hand;
     }
 
-    public EntityAnimationPacket.Animation handAnimationType() {
-        return this.hand ? EntityAnimationPacket.Animation.SWING_MAIN_ARM : EntityAnimationPacket.Animation.SWING_OFF_HAND;
+    public PlayerHand handAnimationType() {
+        return this.hand ? PlayerHand.MAIN : PlayerHand.OFF;
+    }
+
+    public SwingAnimation.Type getSwingType() {
+        return this.swingType;
     }
 
     @Override
